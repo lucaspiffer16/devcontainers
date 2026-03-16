@@ -1,0 +1,74 @@
+FROM debian:bookworm-slim
+
+ARG USERNAME=flutter
+ARG USER_UID=1000
+ARG USER_GID=1000
+ARG FLUTTER_CHANNEL=stable
+
+RUN groupadd --gid $USER_GID $USERNAME \
+    && useradd -s /bin/zsh --uid $USER_UID --gid $USER_GID -m $USERNAME
+
+USER root
+
+RUN apt-get update \
+    && apt-get install -y \
+    zsh sudo git curl ca-certificates build-essential procps openssh-server \
+    unzip xz-utils zip libglu1-mesa clang cmake ninja-build pkg-config \
+    openjdk-17-jdk \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN echo "${USERNAME} ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/${USERNAME} \
+    && chmod 0440 /etc/sudoers.d/${USERNAME}
+
+RUN mkdir -p /var/run/sshd \
+    && ssh-keygen -A \
+    && sed -i 's/#PermitRootLogin prohibit-password/PermitRootLogin no/' /etc/ssh/sshd_config \
+    && echo "${USERNAME}:root" | chpasswd
+
+ENV FLUTTER_HOME=/opt/flutter
+ENV PATH=${FLUTTER_HOME}/bin:${PATH}
+
+RUN git clone -b ${FLUTTER_CHANNEL} https://github.com/flutter/flutter.git --depth 1 ${FLUTTER_HOME} \
+    && chown -R ${USERNAME}:${USERNAME} ${FLUTTER_HOME}
+
+ENV ANDROID_HOME=/opt/android-sdk
+ENV PATH=${PATH}:${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools:${ANDROID_HOME}/build-tools/34.0.0
+
+RUN mkdir -p ${ANDROID_HOME}/cmdline-tools \
+    && cd ${ANDROID_HOME}/cmdline-tools \
+    && curl -sSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o cmdline-tools.zip \
+    && unzip -q cmdline-tools.zip \
+    && rm cmdline-tools.zip \
+    && mv cmdline-tools latest \
+    && chown -R ${USERNAME}:${USERNAME} ${ANDROID_HOME}
+
+WORKDIR /workspace
+RUN chown -R ${USERNAME}:${USERNAME} /workspace
+
+USER ${USERNAME}
+ENV SHELL=/usr/bin/zsh
+
+RUN yes | sdkmanager --sdk_root=$ANDROID_HOME --licenses
+
+RUN sdkmanager --sdk_root=$ANDROID_HOME "platform-tools"
+
+RUN sdkmanager --sdk_root=$ANDROID_HOME "platforms;android-34"
+
+RUN sdkmanager --sdk_root=$ANDROID_HOME "build-tools;34.0.0"
+
+RUN sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" "" --unattended
+
+RUN echo 'export ANDROID_HOME=/opt/android-sdk' >> /home/${USERNAME}/.zshrc \
+    && echo 'export PATH=/opt/flutter/bin:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/platform-tools:/opt/android-sdk/build-tools/34.0.0:$PATH' >> /home/${USERNAME}/.zshrc
+
+RUN flutter config --no-analytics \
+    && flutter precache
+
+EXPOSE 22
+
+USER root
+
+RUN mkdir -p /run/sshd
+RUN ssh-keygen -A
+
+CMD ["/usr/sbin/sshd", "-D"]
